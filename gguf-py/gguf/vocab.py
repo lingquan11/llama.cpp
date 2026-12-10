@@ -641,11 +641,14 @@ class LlamaHfVocab(Vocab):
         for tok, tokidx in sorted(
             self.tokenizer.get_added_vocab().items(), key=lambda x: x[1]
         ):
-            # Only consider added tokens that are not in the base vocabulary
+            self.added_tokens_ids.add(tokidx)
+            # Only tokens that are not in the base vocabulary are appended
+            # after the base tokens. Added tokens that are already in the
+            # base vocabulary keep their id; hf_tokens marks them as
+            # USER_DEFINED instead (see get_token_type).
             if tokidx >= self.tokenizer.vocab_size:
                 self.added_tokens_list.append(tok)
                 self.added_tokens_dict[tok] = tokidx
-                self.added_tokens_ids.add(tokidx)
 
         # Store special tokens and their IDs
         self.specials = {
@@ -667,10 +670,6 @@ class LlamaHfVocab(Vocab):
         }
 
         for token_id in range(self.vocab_size_base):
-            # Skip processing added tokens here
-            if token_id in self.added_tokens_ids:
-                continue
-
             # Convert token text to bytes
             token_text = reverse_vocab[token_id].encode("utf-8")
 
@@ -685,7 +684,15 @@ class LlamaHfVocab(Vocab):
             return gguf.TokenType.BYTE
 
         # Determine token type based on whether it's a special token
-        return gguf.TokenType.CONTROL if token_id in special_ids else gguf.TokenType.NORMAL
+        if token_id in special_ids:
+            return gguf.TokenType.CONTROL
+
+        # Added tokens are matched as a whole unit during tokenization,
+        # even when they are also part of the base vocabulary
+        if token_id in self.added_tokens_ids:
+            return gguf.TokenType.USER_DEFINED
+
+        return gguf.TokenType.NORMAL
 
     def get_token_score(self, token_id: int) -> float:
         # Placeholder for actual logic to determine the token's score
