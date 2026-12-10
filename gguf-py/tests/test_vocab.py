@@ -26,7 +26,7 @@ def _write_tokenizer(dir_path, register_in_vocab_added: bool):
     tok = Tokenizer(model)
     tok.normalizer = normalizers.Sequence([])
     tok.pre_tokenizer = pre_tokenizers.ByteLevel(add_prefix_space=False, trim_offsets=True, use_regex=True)
-    tok.decoder = decoders.Sequence([decoders.ByteLevel(add_prefix_space=False, trim_offsets=True, use_regex=True)])
+    tok.decoder = decoders.Sequence([decoders.ByteLevel()])
     tok.add_special_tokens([
         AddedToken("<unk>", special=True),
         AddedToken("<s>", special=True),
