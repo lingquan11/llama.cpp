@@ -1706,6 +1706,10 @@ void llama_grammar_apply_impl(const struct llama_grammar & grammar, llama_token_
             if (!allow_eog) {
                 cur_p->data[i].logit = -INFINITY;
             }
+        } else if (grammar.vocab->is_control(id) && !llama_grammar_is_opaque(grammar, id)) {
+            // control tokens are not literal text: mask them at every grammar step,
+            // only EOG may terminate, unless a token rule explicitly names the token
+            cur_p->data[i].logit = -INFINITY;
         } else if (piece.empty() || piece[0] == 0) {
             cur_p->data[i].logit = -INFINITY;
         } else {

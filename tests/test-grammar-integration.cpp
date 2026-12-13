@@ -10,6 +10,8 @@
 #include "json.h"
 
 #include <cassert>
+#include <cmath>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -1697,7 +1699,90 @@ static void test_json_schema() {
     );
 }
 
-int main() {
+
+// Non-EOG control tokens must be masked at every grammar step: their piece is
+// not literal text, so e.g. inside a JSON string they must not slip through as
+// the characters of "<|im_start|>". Only EOG may terminate, unless a token
+// rule explicitly names the control token.
+static void test_control_tokens_masked(const char * vocab_path) {
+    fprintf(stderr, "⚫ Testing non-EOG control tokens are masked\n");
+
+    auto mparams = llama_model_default_params();
+    mparams.vocab_only = true;
+    llama_model * model = llama_model_load_from_file(vocab_path, mparams);
+    assert(model != nullptr);
+    const llama_vocab * vocab = llama_model_get_vocab(model);
+    const int n_vocab = llama_vocab_n_tokens(vocab);
+
+    std::vector<llama_token> control_non_eog;
+    for (int i = 0; i < n_vocab; i++) {
+        if (!llama_vocab_is_eog(vocab, i) && (llama_vocab_get_attr(vocab, i) & LLAMA_TOKEN_ATTR_CONTROL)) {
+            control_non_eog.push_back(i);
+        }
+    }
+    assert(!control_non_eog.empty());
+
+    auto apply_all = [&](llama_sampler * smpl) {
+        std::vector<llama_token_data> data(n_vocab);
+        for (int i = 0; i < n_vocab; i++) {
+            data[i] = { i, 0.0f, 0.0f };
+        }
+        llama_token_data_array cur_p = { data.data(), (size_t) n_vocab, -1, false };
+        llama_sampler_apply(smpl, &cur_p);
+        return data;
+    };
+    auto advance = [&](llama_sampler * smpl, const char * text) {
+        std::vector<llama_token> toks(64);
+        int n = llama_tokenize(vocab, text, strlen(text), toks.data(), toks.size(), false, false);
+        assert(n > 0);
+        for (int i = 0; i < n; i++) {
+            llama_sampler_accept(smpl, toks[i]);
+        }
+    };
+
+    // inside a string, where the control token piece would match as literal text
+    {
+        llama_sampler * smpl = llama_sampler_init_grammar(vocab, "root ::= \"\\\"\" [^\"]* \"\\\"\"\n", "root");
+        assert(smpl != nullptr);
+        advance(smpl, "\"x");
+        auto data = apply_all(smpl);
+        for (auto id : control_non_eog) {
+            assert(data[id].logit == -INFINITY);
+        }
+        llama_sampler_free(smpl);
+    }
+
+    // at an accepting state, only EOG may terminate
+    {
+        llama_sampler * smpl = llama_sampler_init_grammar(vocab, "root ::= \"{}\"\n", "root");
+        assert(smpl != nullptr);
+        advance(smpl, "{}");
+        auto data = apply_all(smpl);
+        for (auto id : control_non_eog) {
+            assert(data[id].logit == -INFINITY);
+        }
+        llama_token eos = llama_vocab_eos(vocab);
+        if (eos != LLAMA_TOKEN_NULL && llama_vocab_is_eog(vocab, eos)) {
+            assert(data[eos].logit != -INFINITY);
+        }
+        llama_sampler_free(smpl);
+    }
+
+    // a token rule explicitly naming a control token still permits it
+    {
+        const std::string grammar_str = "root ::= <[" + std::to_string(control_non_eog[0]) + "]>\n";
+        llama_sampler * smpl = llama_sampler_init_grammar(vocab, grammar_str.c_str(), "root");
+        assert(smpl != nullptr);
+        auto data = apply_all(smpl);
+        assert(data[control_non_eog[0]].logit != -INFINITY);
+        llama_sampler_free(smpl);
+    }
+
+    llama_model_free(model);
+    fprintf(stdout, "  ✅︎\n");
+}
+
+int main(int argc, char ** argv) {
     fprintf(stdout, "Running grammar integration tests...\n");
     test_simple_grammar();
     test_complex_grammar();
@@ -1712,6 +1797,9 @@ int main() {
     test_failure_missing_root_symbol();
     test_custom_root_symbol_check();
     test_json_schema();
+    if (argc > 1) {
+        test_control_tokens_masked(argv[1]);
+    }
     fprintf(stdout, "All tests passed.\n");
     return 0;
 }
